@@ -169,7 +169,11 @@ function fitTyped1(ctx, seg, text, lineWd) {
   // a font that only fits after heavy thickening is the wrong font, not a lighter cut of the right one
   if (best) api.cache.set(ck, { st: best.st, p: Object.assign({}, best.p), sc: best.sc });
   }
-  if (best && best.p.wd && score(best.st, Object.assign({}, best.p, { wd: 0 })) < 0.4) best.sc = Math.min(best.sc, 0.39);   // must already fit before any re-weighting
+  // must already fit before any re-weighting. Chinese text is the exception: its shapes are too intricate to fit by accident, and a PC
+  // often has no heavy Chinese face at all, so a lighter face thickened a lot is accepted when the thickened result fits well
+  // (the more thickening it took, the better the final fit has to be).
+  if (best && best.p.wd) { const nC = [...text].filter(isCjk).length, heavy = Math.min(1, Math.max(0, best.p.wd) / (0.05 * best.p.S));
+    if (nC >= 2 ? best.sc < 0.4 + 0.22 * heavy : score(best.st, Object.assign({}, best.p, { wd: 0 })) < 0.4) best.sc = Math.min(best.sc, 0.39); }
   if (!best || best.sc < 0.4) return best ? { failed: true, score: best.sc, font: best.st.name } : null;
   { // Last check before anything is replaced: along the line, every stretch that has ink in the image must also have ink in the
     // redrawn text, and the reverse. A glyph the font lacks, a stroke thinned away or a wrong character shows up here.
@@ -191,7 +195,9 @@ function fitTyped1(ctx, seg, text, lineWd) {
 function fitTyped(ctx, seg, text, lineWd) {
   let vars = [text]; const swap = (set) => { if (![...text].some(ch => set.includes(ch))) return; const nv = []; for (const v of vars) for (const r of set) nv.push([...v].map(ch => set.includes(ch) ? r : ch).join('')); vars = [...new Set(nv)]; };
   swap([':', '\uFF1A']); swap(['-', '\u2013', '\u2212']);
-  let best = null; for (const v of vars) { const r = fitTyped1(ctx, seg, v, lineWd); if (r && (!best || r.score > best.score)) { best = r; best.text = v; } }
+  // text readers drop the space in a standard number set after Chinese text ('GB 28380' is read as 'GB28380'); try it both ways
+  if ([...text].some(isCjk) && /[A-Za-z][0-9]/.test(text)) vars = vars.concat(vars.map(v => v.replace(/([A-Za-z])([0-9])/, '$1 $2')));
+  let best = null; for (const v of vars) { const r = fitTyped1(ctx, seg, v, lineWd); if (r && (!best || (!r.failed && best.failed) || (!r.failed === !best.failed && r.score > best.score))) { best = r; best.text = v; } }   /* a spelling that can be used beats a better-scoring one that was turned down */
   return best;
 }
 const boxIoU = (a, b) => { const iw = Math.min(a[2], b[2]) - Math.max(a[0], b[0]), ih = Math.min(a[3], b[3]) - Math.max(a[1], b[1]); if (iw <= 0 || ih <= 0) return 0; const i = iw * ih; return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i); };
@@ -214,7 +220,7 @@ function hook(ctx) {
     for (const q of lines) { const ov = Math.min(b.y1, q.y1) - Math.max(b.y0, q.y0); if (ov > 0.5 * Math.min(bh, q.y1 - q.y0) || (b.y0 >= q.y0 - 1 && b.y1 <= q.y1 + 1)) { L = q; break; } }
     if (!L) { L = { y0: b.y0, y1: b.y1, blobs: [] }; lines.push(L); }
     L.blobs.push(b); if (b.y1 - b.y0 > 0.5 * (L.y1 - L.y0)) { L.y0 = Math.min(L.y0, b.y0); L.y1 = Math.max(L.y1, b.y1); } }
-  let d = ''; const skip = new Set(), report = [];
+  let d = '', top = ''; const skip = new Set(), report = [];   // top: whole lines redrawn from a font; they are painted above every colour (see core)
   // a line is cut into runs at wide gaps: a caption on the left and its value on the right are separate pieces of text
   const segs = [];
   for (const L0 of lines) { const H0 = L0.y1 - L0.y0; if (H0 < 7 || H0 > 70) continue; L0.blobs.sort((a, b) => a.x0 - b.x0); let curS = null, mxX = -1e9;
@@ -226,7 +232,7 @@ function hook(ctx) {
     const ty = typedList.find(q => q.color === ctx.color && boxIoU(q.box, rep.box) > 0.5);
     if (ty && ty.off) { rep.mode = 'off'; rep.text = ty.text || ''; continue; }
     if (ty && ty.text && ty.text.trim()) { rep.text = ty.text; let r = null; try { r = fitTyped(ctx, L, ty.text.trim(), ty.wd || 0); } catch (e) { if (typeof console !== 'undefined') console.warn(e); }
-      if (r && !r.failed) { d += r.d; for (const b of L.blobs) for (const li of b.loops) skip.add(li); rep.mode = 'typed'; rep.font = r.font; rep.wd = +(r.wd || 0).toFixed(2); rep.score = +r.score.toFixed(2); rep.shown = r.text; } else { rep.mode = 'failed'; rep.score = r ? +r.score.toFixed(2) : 0; }
+      if (r && !r.failed) { top += r.d; rep.full = true; for (const b of L.blobs) for (const li of b.loops) skip.add(li); rep.mode = 'typed'; rep.font = r.font; rep.wd = +(r.wd || 0).toFixed(2); rep.score = +r.score.toFixed(2); rep.shown = r.text; } else { rep.mode = 'failed'; rep.score = r ? +r.score.toFixed(2) : 0; }
       continue; }
     if (!auto) continue;
     const groups = [];
@@ -322,7 +328,7 @@ function hook(ctx) {
       d += place(win.f, r.m.ch, win.S, win.X, g.x0 + r.dx - r.m.l * win.S * win.X, win.B); for (const li of g.loops) skip.add(li); text += r.m.ch; });
     rep.text = text; rep.mode = 'auto'; rep.font = win.f.name; rep.score = +win.mean.toFixed(2);
   }
-  return { skip, d, lines: report };
+  return { skip, d, top, lines: report };
 }
 const api = root.TextFit = { hook, available, cjkAvailable, typed: [], auto: true, cache: new Map(), imageKey: '', wdBias: 0, cjkFamily: '', cjkFamilies: () => [...new Set(cjkAvailable().map(c => c.name.replace(/ \d+$/, '')))] };
 })(typeof self !== 'undefined' ? self : this);

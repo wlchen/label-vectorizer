@@ -736,7 +736,8 @@ function convert(px, w, h, opts) {
     let b = order[0]; for (const k of order) if (bc[k] > bc[b]) b = k; bgIndex = b;
     order.splice(order.indexOf(b), 1); order.unshift(b); order.forEach((k, r) => rank[k] = r);
   }
-  const cov = new Float32Array(n), zone = new Uint8Array(n), z2 = new Uint8Array(n), z2f = new Float32Array(n), textLines = [];
+  const cov = new Float32Array(n), zone = new Uint8Array(n), z2 = new Uint8Array(n), z2f = new Float32Array(n), textLines = [], knock = [], topText = [];
+  const covSeen = o.textHook ? new Float32Array(n) : null;
   for (let r = 0; r < order.length; r++) {
     const k = order[r];
     if (k === bgIndex) { if (o.background !== 'none') layers.push({ color: hex(pal[k].rgb), index: k, d: `M0 0H${w}V${h}H0Z`, bg: true }); continue; }
@@ -746,14 +747,14 @@ function convert(px, w, h, opts) {
       if ((x > 0 && z2[i - 1]) || (x < w - 1 && z2[i + 1]) || (y > 0 && z2[i - w]) || (y < h - 1 && z2[i + w]) ) zone[i] = 1; } }
     let any = false;
     for (let i = 0; i < n; i++) {
-      let v = 0; const a = ia[i], b = ib[i], t = tb[i];
-      if (a === k) v += 1 - t; else if (zone[i] && rank[a] > r) v += 1 - t;
-      if (b === k) v += t; else if (zone[i] && rank[b] > r) v += t;
-      v *= al[i]; cov[i] = v; if (v >= 0.5) any = true;
+      let v = 0, vt = 0; const a = ia[i], b = ib[i], t = tb[i];
+      if (a === k) { v += 1 - t; vt += 1 - t; } else if (zone[i] && rank[a] > r) v += 1 - t;
+      if (b === k) { v += t; vt += t; } else if (zone[i] && rank[b] > r) v += t;
+      v *= al[i]; cov[i] = v; if (v >= 0.5) any = true; if (covSeen) covSeen[i] = vt * al[i];   // covSeen: this colour as it is seen, without the part tucked under later colours
     }
     if (!any) continue;
     keepThin(cov, w, h, z2f);
-    const covRaw0 = Float32Array.from(cov); const covText = o.textHook ? covRaw0 : null;   // text is matched against the untouched coverage
+    const covRaw0 = Float32Array.from(cov); const covText = o.textHook ? Float32Array.from(covSeen) : null;   // text is matched against the untouched coverage
     let loops;
     if (o.sharpen > 0) {
       // text-sized shapes get a real de-blur (their stroke ends and corners are rounder than the blur alone explains away);
@@ -783,15 +784,19 @@ function convert(px, w, h, opts) {
         else for (let j = 0; j < info.length; j++) { const p = info[j]; if (p.sigma > 0 && q.x0 >= p.x0 - 1 && q.x1 <= p.x1 + 1 && q.y0 >= p.y0 - 1 && q.y1 <= p.y1 + 1) { sm[i] = Math.min(p.sigma, 0.25 * q.thick); break; } } });
     }
     let skip = null;
-    if (o.textHook) { try { const rep = o.textHook({ cov: covText, w, h, loops, color: hex(pal[k].rgb) }); if (rep) { skip = rep.skip; d += rep.d; if (rep.lines) for (const l of rep.lines) textLines.push(l); } } catch (e) { if (typeof console !== 'undefined') console.warn('text matching failed', e); } }
+    if (o.textHook) { try { const rep = o.textHook({ cov: covText, w, h, loops, color: hex(pal[k].rgb) }); if (rep) { skip = rep.skip; d += rep.d; if (rep.lines) for (const l of rep.lines) { textLines.push(l); if (l.full) knock.push({ box: l.box, r }); } if (rep.top) topText.push({ color: hex(pal[k].rgb), index: k, d: rep.top }); } } catch (e) { if (typeof console !== 'undefined') console.warn('text matching failed', e); } }
     // Small shapes (text-sized) are fitted on a magnified copy of their outline, so the rules for straight strokes,
     // corners and blur work at the scale of a 3 px stroke instead of treating it as noise.
     const K = o.smallScale, fitSmall = (loop, st) => fitContour(loop.map(p => [p[0] * K, p[1] * K]), Object.assign({}, fitOpts, { stair: st * K, xf: [1 / K, 1 / K, 0, 0], blur: (fitOpts.blur || 0) * K, cov: null, small: K * Math.max(3.4, 5.5 * (fitOpts.blur || 0)), minArea: fitOpts.minArea * K * K, smooth: Math.max((fitOpts.smooth || 0) * K, o.smallSmooth), tol: fitOpts.tol * o.smallTol, lineTol: o.smallLineTol * K, minLine: o.smallMinLine * K, snapLen: o.smallMinLine * K, snapAngle: o.smallSnap }));
     loops.forEach((loop, i) => { if (skip && skip.has(i)) return; fitOpts.stair = sm[i];
       let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (const p of loop) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
+      // Light text on a darker colour shows through holes in that colour, which is painted later. Once such a line has been
+      // redrawn from a font, those holes (and what sits inside them) go, and the redrawn line is painted on top instead.
+      for (const q of knock) if (q.r < r && x0 >= q.box[0] - 2 && x1 <= q.box[2] + 2 && y0 >= q.box[1] - 2 && y1 <= q.box[3] + 2) return;
       d += (K > 1 && Math.max(x1 - x0, y1 - y0) <= o.smallMax) ? fitSmall(loop, sm[i]) : fitContour(loop, fitOpts); });
     if (d) layers.push({ color: hex(pal[k].rgb), index: k, d });
   }
+  for (const t of topText) layers.push(t);
   for (const c of codes) layers.push({ color: hex(pal[c.color].rgb), index: c.color, d: c.d, code: true });
   const body = layers.map(l => `<path fill="${l.color}"${l.bg ? '' : ' fill-rule="evenodd"'} d="${l.d}"/>`).join('\n');
   const svg = `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">\n${body}\n</svg>\n`;
