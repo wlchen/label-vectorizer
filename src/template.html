@@ -186,6 +186,8 @@ function run(){
       it.svgUrl = URL.createObjectURL(new Blob([r.svg], { type: 'image/svg+xml' }));
       if (items[cur] === it) { $('imgB').src = it.svgUrl; renderChips(); renderStats(); renderText(); }
       setStatus(t('done') + ' · ' + r.ms + ' ms'); renderFiles();
+      if (it.sample && !it.seeded) { it.seeded = true; it.typed = it.typed || [];   // the sample's wording is known, so its text line opens already filled in (shape matching alone shows '?' for Chinese)
+        for (const l of r.textLines || []) if (l.color === '#111111' && l.box[1] > 110 && l.box[3] < 150 && l.box[2] - l.box[0] > 150) { it.typed.push({ box: l.box.slice(), color: l.color, text: 'Model  AB-1234 / 标签示例', off: false }); queued = true; } }
       if (items[cur] === it && !it.sample && !it.ocrTried && window.Ocr && $('autoOcr').checked) setTimeout(doOcr, 50);   // first conversion of a new image: read its text straight away
     } catch (e) { console.error(e); setStatus(String(e && e.message || e), 'err'); }
     busy = false; if (!ocrBusy) setProg(null); $('dlBtn').disabled = $('copyBtn').disabled = !(items[cur] && items[cur].result);
