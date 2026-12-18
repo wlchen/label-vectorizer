@@ -1,0 +1,20 @@
+Label Vectorizer
+Copyright 2026 wlchen
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product bundles the following third-party components, each under its own license:
+
+- PP-OCRv3 Chinese/English text recognition model, from PaddleOCR
+  (https://github.com/PaddlePaddle/PaddleOCR), Apache License 2.0.
+  Shipped as dist/ocr/rec.b64.js (base64 of the ONNX model).
+
+- ONNX Runtime Web 1.17.3 (https://github.com/microsoft/onnxruntime), MIT License.
+  Shipped as dist/ocr/ort.wasm.min.js, dist/ocr/ort-wasm-simd.wasm and
+  dist/ocr/wasm.b64.js (base64 of the same WebAssembly file).
+
+- UTIF.js 3.1.0 (https://github.com/photopea/UTIF.js), MIT License.
+  Shipped as src/vendor/UTIF.js and inlined into dist/Label Vectorizer.html.
+
+- pako 1.0.11 (https://github.com/nodeca/pako), MIT License and Zlib License.
+  Shipped as src/vendor/pako_inflate.min.js and inlined into dist/Label Vectorizer.html.
