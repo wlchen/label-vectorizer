@@ -172,8 +172,8 @@ function fitTyped1(ctx, seg, text, lineWd) {
   // must already fit before any re-weighting. Chinese text is the exception: its shapes are too intricate to fit by accident, and a PC
   // often has no heavy Chinese face at all, so a lighter face thickened a lot is accepted when the thickened result fits well
   // (the more thickening it took, the better the final fit has to be).
-  if (best && best.p.wd) { const nC = [...text].filter(isCjk).length, heavy = Math.min(1, Math.max(0, best.p.wd) / (0.05 * best.p.S));
-    if (nC >= 2 ? best.sc < 0.4 + 0.22 * heavy : score(best.st, Object.assign({}, best.p, { wd: 0 })) < 0.4) best.sc = Math.min(best.sc, 0.39); }
+  if (best && best.p.wd) { const nC = [...text].filter(isCjk).length, heavy = Math.min(1, best.p.wd / (0.05 * best.p.S));   // thinning (wd < 0) gets no such allowance
+    if (nC >= 2 && best.p.wd > 0 ? best.sc < 0.4 + 0.22 * heavy : score(best.st, Object.assign({}, best.p, { wd: 0 })) < 0.4) best.sc = Math.min(best.sc, 0.39); }
   if (!best || best.sc < 0.4) return best ? { failed: true, score: best.sc, font: best.st.name } : null;
   { // Last check before anything is replaced: along the line, every stretch that has ink in the image must also have ink in the
     // redrawn text, and the reverse. A glyph the font lacks, a stroke thinned away or a wrong character shows up here.
@@ -213,14 +213,17 @@ function hook(ctx) {
   for (const i of order) { const b = bb[i]; let host = null;
     for (const q of blobs) if (b.x0 >= q.x0 - 0.5 && b.x1 <= q.x1 + 0.5 && b.y0 >= q.y0 - 0.5 && b.y1 <= q.y1 + 0.5) { host = q; break; }
     if (host) host.loops.push(i); else blobs.push({ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1, loops: [i] }); }
-  const small = blobs.filter(b => { const bw = b.x1 - b.x0, bh = b.y1 - b.y0; /* soft bold text can run several characters together into one outline: a wide shape with holes, about one line high, still counts as text */ return bh <= 64 && (bw <= 90 || (bh >= 7 && bw <= 8 * bh && b.loops.length >= 3)) && Math.max(bw, bh) >= 2.5; });
+  const small = blobs.filter(b => { const bw = b.x1 - b.x0, bh = b.y1 - b.y0; /* soft bold text can run several characters together into one outline: a wide shape with holes, about one line high, still counts as text */ const runOn = () => { if (!(bh >= 7 && bw <= 8 * bh && b.loops.length >= 3)) return false;
+      /* ...but a frame divided into cells is not: its holes are nearly line-high and fill most of it, unlike the counters of letters */
+      let a = 0; for (let j = 1; j < b.loops.length; j++) { const q = bb[b.loops[j]], qh = q.y1 - q.y0; if (qh > 0.8 * bh) return false; a += (q.x1 - q.x0) * qh; } return a <= 0.45 * bw * bh; };
+    return bh <= 64 && (bw <= 90 || runOn()) && Math.max(bw, bh) >= 2.5; });
   small.sort((a, b) => a.y0 - b.y0);
   const lines = [];
   for (const b of small) { const bh = b.y1 - b.y0; let L = null;
     for (const q of lines) { const ov = Math.min(b.y1, q.y1) - Math.max(b.y0, q.y0); if (ov > 0.5 * Math.min(bh, q.y1 - q.y0) || (b.y0 >= q.y0 - 1 && b.y1 <= q.y1 + 1)) { L = q; break; } }
     if (!L) { L = { y0: b.y0, y1: b.y1, blobs: [] }; lines.push(L); }
     L.blobs.push(b); if (b.y1 - b.y0 > 0.5 * (L.y1 - L.y0)) { L.y0 = Math.min(L.y0, b.y0); L.y1 = Math.max(L.y1, b.y1); } }
-  let d = '', top = ''; const skip = new Set(), report = [];   // top: whole lines redrawn from a font; they are painted above every colour (see core)
+  let d = ''; const skip = new Set(), report = [];   // a line redrawn from a typed text carries its outline as rep.top; core decides where it is painted
   // a line is cut into runs at wide gaps: a caption on the left and its value on the right are separate pieces of text
   const segs = [];
   for (const L0 of lines) { const H0 = L0.y1 - L0.y0; if (H0 < 7 || H0 > 70) continue; L0.blobs.sort((a, b) => a.x0 - b.x0); let curS = null, mxX = -1e9;
@@ -232,7 +235,7 @@ function hook(ctx) {
     const ty = typedList.find(q => q.color === ctx.color && boxIoU(q.box, rep.box) > 0.5);
     if (ty && ty.off) { rep.mode = 'off'; rep.text = ty.text || ''; continue; }
     if (ty && ty.text && ty.text.trim()) { rep.text = ty.text; let r = null; try { r = fitTyped(ctx, L, ty.text.trim(), ty.wd || 0); } catch (e) { if (typeof console !== 'undefined') console.warn(e); }
-      if (r && !r.failed) { top += r.d; rep.full = true; for (const b of L.blobs) for (const li of b.loops) skip.add(li); rep.mode = 'typed'; rep.font = r.font; rep.wd = +(r.wd || 0).toFixed(2); rep.score = +r.score.toFixed(2); rep.shown = r.text; } else { rep.mode = 'failed'; rep.score = r ? +r.score.toFixed(2) : 0; }
+      if (r && !r.failed) { rep.top = r.d; rep.full = true; for (const b of L.blobs) for (const li of b.loops) skip.add(li); rep.mode = 'typed'; rep.font = r.font; rep.wd = +(r.wd || 0).toFixed(2); rep.score = +r.score.toFixed(2); rep.shown = r.text; } else { rep.mode = 'failed'; rep.score = r ? +r.score.toFixed(2) : 0; }
       continue; }
     if (!auto) continue;
     const groups = [];
@@ -328,7 +331,7 @@ function hook(ctx) {
       d += place(win.f, r.m.ch, win.S, win.X, g.x0 + r.dx - r.m.l * win.S * win.X, win.B); for (const li of g.loops) skip.add(li); text += r.m.ch; });
     rep.text = text; rep.mode = 'auto'; rep.font = win.f.name; rep.score = +win.mean.toFixed(2);
   } catch (e) { if (typeof console !== 'undefined') console.warn('text line skipped', e); } }
-  return { skip, d, top, lines: report };
+  return { skip, d, lines: report };
 }
 const api = root.TextFit = { hook, available, cjkAvailable, typed: [], auto: true, cache: new Map(), imageKey: '', wdBias: 0, cjkFamily: '', cjkFamilies: () => [...new Set(cjkAvailable().map(c => c.name.replace(/ \d+$/, '')))] };
 })(typeof self !== 'undefined' ? self : this);

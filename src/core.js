@@ -755,6 +755,7 @@ function convert(px, w, h, opts) {
     if (!any) continue;
     keepThin(cov, w, h, z2f);
     const covRaw0 = Float32Array.from(cov); const covText = o.textHook ? Float32Array.from(covSeen) : null;   // text is matched against the untouched coverage
+    if (covText) keepThin(covText, w, h, z2f);   // ...with hairline strokes kept, as for the outlines it is matched with
     let loops;
     if (o.sharpen > 0) {
       // text-sized shapes get a real de-blur (their stroke ends and corners are rounder than the blur alone explains away);
@@ -784,19 +785,30 @@ function convert(px, w, h, opts) {
         else for (let j = 0; j < info.length; j++) { const p = info[j]; if (p.sigma > 0 && q.x0 >= p.x0 - 1 && q.x1 <= p.x1 + 1 && q.y0 >= p.y0 - 1 && q.y1 <= p.y1 + 1) { sm[i] = Math.min(p.sigma, 0.25 * q.thick); break; } } });
     }
     let skip = null;
-    if (o.textHook) { try { const rep = o.textHook({ cov: covText, w, h, loops, color: hex(pal[k].rgb) }); if (rep) { skip = rep.skip; d += rep.d; if (rep.lines) for (const l of rep.lines) { textLines.push(l); if (l.full) knock.push({ box: l.box, r }); } if (rep.top) topText.push({ color: hex(pal[k].rgb), index: k, d: rep.top }); } } catch (e) { if (typeof console !== 'undefined') console.warn('text matching failed', e); } }
+    if (o.textHook) { try { const rep = o.textHook({ cov: covText, w, h, loops, color: hex(pal[k].rgb) }); if (rep) { skip = rep.skip; d += rep.d; if (rep.lines) for (const l of rep.lines) { const top = l.top; delete l.top; textLines.push(l); if (top) knock.push({ box: l.box, r, d: top, color: hex(pal[k].rgb), index: k, layer: null, on: false }); } } } catch (e) { if (typeof console !== 'undefined') console.warn('text matching failed', e); } }
     // Small shapes (text-sized) are fitted on a magnified copy of their outline, so the rules for straight strokes,
     // corners and blur work at the scale of a 3 px stroke instead of treating it as noise.
     const K = o.smallScale, fitSmall = (loop, st) => fitContour(loop.map(p => [p[0] * K, p[1] * K]), Object.assign({}, fitOpts, { stair: st * K, xf: [1 / K, 1 / K, 0, 0], blur: (fitOpts.blur || 0) * K, cov: null, small: K * Math.max(3.4, 5.5 * (fitOpts.blur || 0)), minArea: fitOpts.minArea * K * K, smooth: Math.max((fitOpts.smooth || 0) * K, o.smallSmooth), tol: fitOpts.tol * o.smallTol, lineTol: o.smallLineTol * K, minLine: o.smallMinLine * K, snapLen: o.smallMinLine * K, snapAngle: o.smallSnap }));
+    // Lines redrawn from a font in an earlier colour that this colour surrounds (light text showing through holes in it).
+    // Only those lines knock out this colour's shapes inside them; a line not surrounded keeps its own place in the paint order.
+    const kn = covSeen ? knock.filter(q => { if (q.r >= r) return false;
+      const X0 = Math.max(0, Math.floor(q.box[0]) - 3), Y0 = Math.max(0, Math.floor(q.box[1]) - 3), X1 = Math.min(w - 1, Math.ceil(q.box[2]) + 3), Y1 = Math.min(h - 1, Math.ceil(q.box[3]) + 3);
+      let on = 0, all = 0; const at = (x, y) => { all++; if (covSeen[y * w + x] >= 0.5) on++; };
+      for (let x = X0; x <= X1; x++) { at(x, Y0); if (Y1 > Y0) at(x, Y1); } for (let y = Y0 + 1; y < Y1; y++) { at(X0, y); if (X1 > X0) at(X1, y); }
+      if (all && on >= 0.6 * all) { q.on = true; return true; } return false; }) : [];
     loops.forEach((loop, i) => { if (skip && skip.has(i)) return; fitOpts.stair = sm[i];
       let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (const p of loop) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
       // Light text on a darker colour shows through holes in that colour, which is painted later. Once such a line has been
       // redrawn from a font, those holes (and what sits inside them) go, and the redrawn line is painted on top instead.
-      for (const q of knock) if (q.r < r && x0 >= q.box[0] - 2 && x1 <= q.box[2] + 2 && y0 >= q.box[1] - 2 && y1 <= q.box[3] + 2) return;
+      for (const q of kn) if (x0 >= q.box[0] - 2 && x1 <= q.box[2] + 2 && y0 >= q.box[1] - 2 && y1 <= q.box[3] + 2) return;
       d += (K > 1 && Math.max(x1 - x0, y1 - y0) <= o.smallMax) ? fitSmall(loop, sm[i]) : fitContour(loop, fitOpts); });
-    if (d) layers.push({ color: hex(pal[k].rgb), index: k, d });
+    const own = knock.filter(q => q.r === r);
+    if (d || own.length) { const L = { color: hex(pal[k].rgb), index: k, d }; layers.push(L); for (const q of own) q.layer = L; }
   }
+  // a redrawn line that some later colour surrounds is painted above every colour; any other stays in its own colour's layer
+  for (const q of knock) if (q.on) topText.push({ color: q.color, index: q.index, d: q.d }); else q.layer.d += q.d;
   for (const t of topText) layers.push(t);
+  for (let j = layers.length - 1; j >= 0; j--) if (!layers[j].d) layers.splice(j, 1);
   for (const c of codes) layers.push({ color: hex(pal[c.color].rgb), index: c.color, d: c.d, code: true });
   const body = layers.map(l => `<path fill="${l.color}"${l.bg ? '' : ' fill-rule="evenodd"'} d="${l.d}"/>`).join('\n');
   const svg = `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">\n${body}\n</svg>\n`;
