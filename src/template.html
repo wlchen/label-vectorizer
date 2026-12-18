@@ -172,15 +172,26 @@ function outputs(){ $('smoothO').textContent = (+$('smooth').value).toFixed(1) +
 // progress bar under the toolbar: a fraction 0..1, 'ind' for work whose length is unknown, null to hide.
 // The 'ind' bar is a transform animation, which keeps moving while a conversion keeps the page busy.
 function setProg(v){ const p = $('prog'); if (v == null) { p.className = ''; return; } if (v === 'ind') { p.className = 'on ind'; return; } p.className = 'on'; p.style.setProperty('--p', Math.max(0, Math.min(1, v)).toFixed(3)); }
+// Lets the page draw between conversion steps, at most about every 80 ms so the pauses cost little.
+// A bare task switch is not enough: the browser runs the next task before it paints, so the bar never shows.
+// So wait for the next frame, then resume in a fresh task once it has been painted. A background tab draws no
+// frames; there a MessageChannel turn is used, as a timer would be slowed to once a second.
+const yieldCh = new MessageChannel(), yieldQ = []; yieldCh.port1.onmessage = () => { const r = yieldQ.shift(); if (r) r(); };
+const nextTask = () => new Promise(r => { yieldQ.push(r); yieldCh.port2.postMessage(0); });
+let lastYield = 0;
+function progressTo(f){ setProg(f); const now = performance.now(); if (now - lastYield < 80) return; lastYield = now;
+  if (document.hidden) return nextTask();
+  return new Promise(r => { let done = false; const go = () => { if (!done) { done = true; nextTask().then(r); } };
+    requestAnimationFrame(go); setTimeout(go, 250); }); }   // the timer: in case the tab is hidden while waiting for a frame
 function setStatus(msg, cls){ const s = $('status'); s.textContent = msg || ''; s.className = cls || ''; }
 
 function run(){
   if (cur < 0) return; if (busy) { queued = true; return; }
-  const it = items[cur]; busy = true; const nTyped = (it.typed || []).filter(e => e.text && !e.off).length; setStatus((nTyped ? t('redraw') + ' ' + nTyped + ' ' + t('redrawN') : t('working')) + (it.w * it.h > 3e6 ? ' ' + t('big') : ''), 'busy'); setProg('ind');
-  setTimeout(() => {
+  const it = items[cur]; busy = true; const nTyped = (it.typed || []).filter(e => e.text && !e.off).length; setStatus((nTyped ? t('redraw') + ' ' + nTyped + ' ' + t('redrawN') : t('working')) + (it.w * it.h > 3e6 ? ' ' + t('big') : ''), 'busy'); setProg(0);
+  setTimeout(async () => {
     const t0 = performance.now();
     try {
-      const r = Vectorizer.convert(it.px, it.w, it.h, opts(it)); r.ms = Math.round(performance.now() - t0);
+      const r = await Vectorizer.convert(it.px, it.w, it.h, Object.assign(opts(it), { onProgress: progressTo })); r.ms = Math.round(performance.now() - t0);
       if (!it.basePalette) it.basePalette = r.palette.map(p => ({ hex: p.hex, thin: p.thin }));
       it.result = r; if (it.svgUrl) URL.revokeObjectURL(it.svgUrl);
       it.svgUrl = URL.createObjectURL(new Blob([r.svg], { type: 'image/svg+xml' }));
@@ -320,7 +331,8 @@ async function save(it){
 }
 $('dlBtn').onclick = () => { const it = items[cur]; if (it && it.result) save(it); };
 $('copyBtn').onclick = async () => { const it = items[cur]; if (!it || !it.result) return; try { await navigator.clipboard.writeText(it.result.svg); setStatus(t('copied')); } catch (e) { setStatus(t('cantCopy'), 'err'); } };
-$('dlAllBtn').onclick = async () => { for (const it of items) { if (it.sample) continue; if (!it.result) { const r = Vectorizer.convert(it.px, it.w, it.h, opts(it)); it.result = r; it.basePalette = it.basePalette || r.palette.map(p => ({ hex: p.hex, thin: p.thin })); it.svgUrl = URL.createObjectURL(new Blob([r.svg], { type: 'image/svg+xml' })); } await save(it); await new Promise(r => setTimeout(r, 350)); } renderFiles(); };
+$('dlAllBtn').onclick = async () => { for (const it of items) { if (it.sample) continue; if (!it.result) { while (busy) await new Promise(r => setTimeout(r, 100));   // one conversion at a time: they share the text settings
+      busy = true; let r; try { r = await Vectorizer.convert(it.px, it.w, it.h, Object.assign(opts(it), { onProgress: progressTo })); } finally { busy = false; setProg(null); if (queued) { queued = false; run(); } } it.result = r; it.basePalette = it.basePalette || r.palette.map(p => ({ hex: p.hex, thin: p.thin })); it.svgUrl = URL.createObjectURL(new Blob([r.svg], { type: 'image/svg+xml' })); } await save(it); await new Promise(r => setTimeout(r, 350)); } renderFiles(); };
 if (window.claude && window.claude.use) window.claude.use('downloads').then(d => { downloads = d; }).catch(() => {});
 
 // ---------- sample so the tool opens in a working state
