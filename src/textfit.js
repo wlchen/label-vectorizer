@@ -226,7 +226,7 @@ function hook(ctx) {
   for (const L0 of lines) { const H0 = L0.y1 - L0.y0; if (H0 < 7 || H0 > 70) continue; L0.blobs.sort((a, b) => a.x0 - b.x0); let curS = null, mxX = -1e9;
     for (const b of L0.blobs) { if (!curS || b.x0 - mxX > 1.0 * H0) { curS = { blobs: [], x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1 }; segs.push(curS); mxX = -1e9; }
       curS.blobs.push(b); curS.x0 = Math.min(curS.x0, b.x0); curS.x1 = Math.max(curS.x1, b.x1); curS.y0 = Math.min(curS.y0, b.y0); curS.y1 = Math.max(curS.y1, b.y1); mxX = Math.max(mxX, b.x1); } }
-  for (const L of segs) {
+  for (const L of segs) { try {     // one line that cannot be handled must not take the rest of this colour's lines with it
     const H = L.y1 - L.y0; if (H < 7 || H > 70) continue; if (L.blobs.length < 2 && L.x1 - L.x0 < 0.9 * H) continue;
     const rep = { box: [L.x0, L.y0, L.x1, L.y1], color: ctx.color, text: '', mode: 'none', font: '', n: L.blobs.length }; report.push(rep);
     const ty = typedList.find(q => q.color === ctx.color && boxIoU(q.box, rep.box) > 0.5);
@@ -327,7 +327,7 @@ function hook(ctx) {
       if (!r || r.sc < ACC) { text += '?'; return; }
       d += place(win.f, r.m.ch, win.S, win.X, g.x0 + r.dx - r.m.l * win.S * win.X, win.B); for (const li of g.loops) skip.add(li); text += r.m.ch; });
     rep.text = text; rep.mode = 'auto'; rep.font = win.f.name; rep.score = +win.mean.toFixed(2);
-  }
+  } catch (e) { if (typeof console !== 'undefined') console.warn('text line skipped', e); } }
   return { skip, d, top, lines: report };
 }
 const api = root.TextFit = { hook, available, cjkAvailable, typed: [], auto: true, cache: new Map(), imageKey: '', wdBias: 0, cjkFamily: '', cjkFamilies: () => [...new Set(cjkAvailable().map(c => c.name.replace(/ \d+$/, '')))] };
