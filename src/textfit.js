@@ -120,7 +120,7 @@ function typedStacks(text) {
     if (hasL) for (const lf of LATIN_WITH_CJK) if (lat.some(f => f.family === lf)) out.push({ fams: [lf, c.family], weight: c.weight, name: lf + ' + ' + c.name, lat: lf, cjk: c.family, pen }); }
   return out;
 }
-function fitTyped1(ctx, seg, text, lineWd) {
+async function fitTyped1(ctx, seg, text, lineWd, prog) {   // prog(f): share of the font search done
   const { cov, w, h } = ctx, pad = 4, bx0 = Math.max(0, Math.floor(seg.x0) - pad), by0 = Math.max(0, Math.floor(seg.y0) - pad), bx1 = Math.min(w, Math.ceil(seg.x1) + pad), by1 = Math.min(h, Math.ceil(seg.y1) + pad), bw = bx1 - bx0, bh = by1 - by0;
   const stacks = typedStacks(text); if (!stacks.length || bw < 3 || bh < 3) return null;
   const c = ctx2d(bw, bh), hasLS = 'letterSpacing' in c, W = seg.x1 - seg.x0, H = seg.y1 - seg.y0;
@@ -159,7 +159,8 @@ function fitTyped1(ctx, seg, text, lineWd) {
     X = Math.min(1.3, Math.max(0.72, X)); if (Math.abs(X - 1) < 0.05) X = 1;
     const p = { S, X, ls, wd: 0, B: seg.y1 - m.actualBoundingBoxDescent / 100 * S, x: seg.x0 + m.actualBoundingBoxLeft / 100 * S * X }; firsts.push({ st, p, sc: score(st, p) }); }
   firsts.sort((p, q) => q.sc - p.sc);
-  for (const f0 of firsts.slice(0, 6)) { const st = f0.st, p = Object.assign({}, f0.p); let cur = f0.sc;
+  const top6 = firsts.slice(0, 6);
+  for (let fi = 0; fi < top6.length; fi++) { if (prog) await prog(fi / top6.length); const f0 = top6[fi], st = f0.st, p = Object.assign({}, f0.p); let cur = f0.sc;
     for (let scale = 1; scale > 0.2; scale /= 2) for (let it = 0; it < 12; it++) { let moved = false;
       for (const [k, stp] of [['S', p.S * 0.02], ['x', 0.5], ['B', 0.5], ['X', 0.015], ['ls', 0.2], ['wd', 0.12]]) { if (k === 'ls' && !hasLS) continue;   // wd: stroke weight, so a font that only comes in Regular and Bold can still match what is printed
         for (const sg of [1, -1]) { for (let guard = 0; guard < 8; guard++) { const q = Object.assign({}, p); q[k] += sg * stp * scale; if (q.X < 0.7 || q.X > 1.35 || q.S < 4 || q.wd < -0.015 * q.S || q.wd > 0.07 * q.S) break; const v = score(st, q); if (v > cur + 0.0015) { p[k] = q[k]; cur = v; moved = true; } else break; } } }
@@ -192,17 +193,17 @@ function fitTyped1(ctx, seg, text, lineWd) {
   return { d, score: best.sc, font: st.name, size: p.S, wd: p.wd };
 }
 // ':' or '\uFF1A', '-' or '\u2013': the two look alike in a small picture and people type either; use whichever fits
-function fitTyped(ctx, seg, text, lineWd) {
+async function fitTyped(ctx, seg, text, lineWd, prog) {
   let vars = [text]; const swap = (set) => { if (![...text].some(ch => set.includes(ch))) return; const nv = []; for (const v of vars) for (const r of set) nv.push([...v].map(ch => set.includes(ch) ? r : ch).join('')); vars = [...new Set(nv)]; };
   swap([':', '\uFF1A']); swap(['-', '\u2013', '\u2212']);
   // text readers drop the space in a standard number set after Chinese text ('GB 28380' is read as 'GB28380'); try it both ways
   if ([...text].some(isCjk) && /[A-Za-z][0-9]/.test(text)) vars = vars.concat(vars.map(v => v.replace(/([A-Za-z])([0-9])/, '$1 $2')));
-  let best = null; for (const v of vars) { const r = fitTyped1(ctx, seg, v, lineWd); if (r && (!best || (!r.failed && best.failed) || (!r.failed === !best.failed && r.score > best.score))) { best = r; best.text = v; } }   /* a spelling that can be used beats a better-scoring one that was turned down */
+  let best = null; for (let vi = 0; vi < vars.length; vi++) { const v = vars[vi], r = await fitTyped1(ctx, seg, v, lineWd, prog ? f => prog((vi + f) / vars.length) : null); if (r && (!best || (!r.failed && best.failed) || (!r.failed === !best.failed && r.score > best.score))) { best = r; best.text = v; } }   /* a spelling that can be used beats a better-scoring one that was turned down */
   return best;
 }
 const boxIoU = (a, b) => { const iw = Math.min(a[2], b[2]) - Math.max(a[0], b[0]), ih = Math.min(a[3], b[3]) - Math.max(a[1], b[1]); if (iw <= 0 || ih <= 0) return 0; const i = iw * ih; return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i); };
 
-function hook(ctx) {
+async function hook(ctx) {   // ctx.progress(f), if given, is told the share of lines done and may be awaited
   const { cov, w, h, loops } = ctx; let fl = available(); if (root.TEXTFIT_ONLY) fl = fl.filter(f => root.TEXTFIT_ONLY.indexOf(f.name) >= 0);
   const typedList = api.typed || [], auto = api.auto !== false && fl.length > 0;
   if (api.imageKey !== api._key) { api.cache.clear(); api._key = api.imageKey; }
@@ -229,12 +230,12 @@ function hook(ctx) {
   for (const L0 of lines) { const H0 = L0.y1 - L0.y0; if (H0 < 7 || H0 > 70) continue; L0.blobs.sort((a, b) => a.x0 - b.x0); let curS = null, mxX = -1e9;
     for (const b of L0.blobs) { if (!curS || b.x0 - mxX > 1.0 * H0) { curS = { blobs: [], x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1 }; segs.push(curS); mxX = -1e9; }
       curS.blobs.push(b); curS.x0 = Math.min(curS.x0, b.x0); curS.x1 = Math.max(curS.x1, b.x1); curS.y0 = Math.min(curS.y0, b.y0); curS.y1 = Math.max(curS.y1, b.y1); mxX = Math.max(mxX, b.x1); } }
-  for (const L of segs) { try {     // one line that cannot be handled must not take the rest of this colour's lines with it
+  for (let si = 0; si < segs.length; si++) { const L = segs[si]; if (ctx.progress) await ctx.progress(si / segs.length); try {     // one line that cannot be handled must not take the rest of this colour's lines with it
     const H = L.y1 - L.y0; if (H < 7 || H > 70) continue; if (L.blobs.length < 2 && L.x1 - L.x0 < 0.9 * H) continue;
     const rep = { box: [L.x0, L.y0, L.x1, L.y1], color: ctx.color, text: '', mode: 'none', font: '', n: L.blobs.length }; report.push(rep);
     const ty = typedList.find(q => q.color === ctx.color && boxIoU(q.box, rep.box) > 0.5);
     if (ty && ty.off) { rep.mode = 'off'; rep.text = ty.text || ''; continue; }
-    if (ty && ty.text && ty.text.trim()) { rep.text = ty.text; let r = null; try { r = fitTyped(ctx, L, ty.text.trim(), ty.wd || 0); } catch (e) { if (typeof console !== 'undefined') console.warn(e); }
+    if (ty && ty.text && ty.text.trim()) { rep.text = ty.text; let r = null; try { r = await fitTyped(ctx, L, ty.text.trim(), ty.wd || 0, ctx.progress ? f => ctx.progress((si + f) / segs.length) : null); } catch (e) { if (typeof console !== 'undefined') console.warn(e); }
       if (r && !r.failed) { rep.top = r.d; rep.full = true; for (const b of L.blobs) for (const li of b.loops) skip.add(li); rep.mode = 'typed'; rep.font = r.font; rep.wd = +(r.wd || 0).toFixed(2); rep.score = +r.score.toFixed(2); rep.shown = r.text; } else { rep.mode = 'failed'; rep.score = r ? +r.score.toFixed(2) : 0; }
       continue; }
     if (!auto) continue;

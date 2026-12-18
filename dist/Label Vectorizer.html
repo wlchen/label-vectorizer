@@ -2001,11 +2001,15 @@ function keepThin(cov, w, h, tmp) {
 // ---------------------------------------------------------------- main
 const DEFAULTS = { joinRound: 0, ironK: 0.6, cK1: 0, cK2: 0, cR: 0, smallLineTol: 0.16, smallMinLine: 2.4, smallSnap: 5, deblur: 0, smallScale: 1, smallMax: 44, smallSmooth: 1.0, smallTol: 1.6, sharpen: 1, autoSmooth: true, smooth: 0, detail: 0.5, cornerAngle: 55, straighten: true, codes: true, maxColors: 10, minFrac: 0.0006, mergeDist: 26, minSpeck: 2.5, background: 'auto' };
 
-function convert(px, w, h, opts) {
+// Returns a promise. opts.onProgress(f), if given, is called with the share done (0..1) and may return a promise:
+// awaiting it lets the page draw a progress bar between steps.
+async function convert(px, w, h, opts) {
   const o = Object.assign({}, DEFAULTS, opts || {});
+  const prog = typeof o.onProgress === 'function' ? o.onProgress : null, step = async f => { if (prog) await prog(f); };
   const n = w * h; let hasAlpha = false; for (let i = 3; i < 4 * n; i += 4) if (px[i] < 250) { hasAlpha = true; break; }
   const pal = o.palette || detectPalette(px, w, h, { hasAlpha, maxColors: o.maxColors, minFrac: o.minFrac, mergeDist: o.mergeDist });
   const K = pal.length, M = classify(px, w, h, pal, o), { ia, ib, tb, al } = M;
+  await step(0.06);
   const fitOpts = { tol: 0.75 - 0.55 * o.detail, cornerAngle: o.cornerAngle, straighten: o.straighten, lineTol: 0.25, minLine: 5, snapAngle: 2.5, snapLen: 5, minArea: o.minSpeck, smooth: o.smooth, autoSmooth: o.autoSmooth, dbg: o.dbg , cK1: o.cK1, cK2: o.cK2, cR: o.cR , weak: o.weak, bendLines: o.bendLines , joinAngle: o.joinAngle , ironK: o.ironK , joinRound: o.joinRound };
   // --- 2D codes
   const codes = [];
@@ -2023,6 +2027,7 @@ function convert(px, w, h, opts) {
       codes.push({ d: codePath(c), color: kd, N: c.N, box: [c.x0, c.y0, c.x1, c.y1] });
     }
   }
+  await step(0.1);
   // --- layer order: biggest first
   const lab = new Uint8Array(n), counts = new Float64Array(K);
   for (let i = 0; i < n; i++) { lab[i] = tb[i] > 0.5 ? ib[i] : ia[i]; if (al[i] >= 0.5) counts[lab[i]]++; }
@@ -2038,9 +2043,12 @@ function convert(px, w, h, opts) {
   }
   const cov = new Float32Array(n), zone = new Uint8Array(n), z2 = new Uint8Array(n), z2f = new Float32Array(n), textLines = [], knock = [], topText = [];
   const covSeen = o.textHook ? new Float32Array(n) : null;
+  // progress: 0.1 .. 0.98 is shared equally by the colours; within one, text matching takes the first 70%, outline fitting the rest
+  const nCol = Math.max(1, order.filter(k => k !== bgIndex).length); let ci = 0;
   for (let r = 0; r < order.length; r++) {
     const k = order[r];
     if (k === bgIndex) { if (o.background !== 'none') layers.push({ color: hex(pal[k].rgb), index: k, d: `M0 0H${w}V${h}H0Z`, bg: true }); continue; }
+    const c0 = 0.1 + 0.88 * ci / nCol, cw = 0.88 / nCol; ci++; await step(c0);
     // zone: within 2px of this colour's pixels (so it can run underneath later layers there)
     for (let i = 0; i < n; i++) zone[i] = lab[i] === k ? 1 : 0;
     for (let pass = 0; pass < 2; pass++) { z2.set(zone); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x; if (z2[i]) continue;
@@ -2085,7 +2093,7 @@ function convert(px, w, h, opts) {
         else for (let j = 0; j < info.length; j++) { const p = info[j]; if (p.sigma > 0 && q.x0 >= p.x0 - 1 && q.x1 <= p.x1 + 1 && q.y0 >= p.y0 - 1 && q.y1 <= p.y1 + 1) { sm[i] = Math.min(p.sigma, 0.25 * q.thick); break; } } });
     }
     let skip = null;
-    if (o.textHook) { try { const rep = o.textHook({ cov: covText, w, h, loops, color: hex(pal[k].rgb) }); if (rep) { skip = rep.skip; d += rep.d; if (rep.lines) for (const l of rep.lines) { const top = l.top; delete l.top; textLines.push(l); if (top) knock.push({ box: l.box, r, d: top, color: hex(pal[k].rgb), index: k, layer: null, on: false }); } } } catch (e) { if (typeof console !== 'undefined') console.warn('text matching failed', e); } }
+    if (o.textHook) { try { const rep = await o.textHook({ cov: covText, w, h, loops, color: hex(pal[k].rgb), progress: prog ? f => prog(c0 + cw * 0.7 * f) : null }); if (rep) { skip = rep.skip; d += rep.d; if (rep.lines) for (const l of rep.lines) { const top = l.top; delete l.top; textLines.push(l); if (top) knock.push({ box: l.box, r, d: top, color: hex(pal[k].rgb), index: k, layer: null, on: false }); } } } catch (e) { if (typeof console !== 'undefined') console.warn('text matching failed', e); } }
     // Small shapes (text-sized) are fitted on a magnified copy of their outline, so the rules for straight strokes,
     // corners and blur work at the scale of a 3 px stroke instead of treating it as noise.
     const K = o.smallScale, fitSmall = (loop, st) => fitContour(loop.map(p => [p[0] * K, p[1] * K]), Object.assign({}, fitOpts, { stair: st * K, xf: [1 / K, 1 / K, 0, 0], blur: (fitOpts.blur || 0) * K, cov: null, small: K * Math.max(3.4, 5.5 * (fitOpts.blur || 0)), minArea: fitOpts.minArea * K * K, smooth: Math.max((fitOpts.smooth || 0) * K, o.smallSmooth), tol: fitOpts.tol * o.smallTol, lineTol: o.smallLineTol * K, minLine: o.smallMinLine * K, snapLen: o.smallMinLine * K, snapAngle: o.smallSnap }));
@@ -2096,12 +2104,13 @@ function convert(px, w, h, opts) {
       let on = 0, all = 0; const at = (x, y) => { all++; if (covSeen[y * w + x] >= 0.5) on++; };
       for (let x = X0; x <= X1; x++) { at(x, Y0); if (Y1 > Y0) at(x, Y1); } for (let y = Y0 + 1; y < Y1; y++) { at(X0, y); if (X1 > X0) at(X1, y); }
       if (all && on >= 0.6 * all) { q.on = true; return true; } return false; }) : [];
-    loops.forEach((loop, i) => { if (skip && skip.has(i)) return; fitOpts.stair = sm[i];
+    for (let i = 0; i < loops.length; i++) { const loop = loops[i]; if ((i & 31) === 0) await step(c0 + cw * (0.7 + 0.3 * i / loops.length));
+      if (skip && skip.has(i)) continue; fitOpts.stair = sm[i];
       let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (const p of loop) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
       // Light text on a darker colour shows through holes in that colour, which is painted later. Once such a line has been
       // redrawn from a font, those holes (and what sits inside them) go, and the redrawn line is painted on top instead.
-      for (const q of kn) if (x0 >= q.box[0] - 2 && x1 <= q.box[2] + 2 && y0 >= q.box[1] - 2 && y1 <= q.box[3] + 2) return;
-      d += (K > 1 && Math.max(x1 - x0, y1 - y0) <= o.smallMax) ? fitSmall(loop, sm[i]) : fitContour(loop, fitOpts); });
+      if (kn.some(q => x0 >= q.box[0] - 2 && x1 <= q.box[2] + 2 && y0 >= q.box[1] - 2 && y1 <= q.box[3] + 2)) continue;
+      d += (K > 1 && Math.max(x1 - x0, y1 - y0) <= o.smallMax) ? fitSmall(loop, sm[i]) : fitContour(loop, fitOpts); }
     const own = knock.filter(q => q.r === r);
     if (d || own.length) { const L = { color: hex(pal[k].rgb), index: k, d }; layers.push(L); for (const q of own) q.layer = L; }
   }
@@ -2112,6 +2121,7 @@ function convert(px, w, h, opts) {
   for (const c of codes) layers.push({ color: hex(pal[c.color].rgb), index: c.color, d: c.d, code: true });
   const body = layers.map(l => `<path fill="${l.color}"${l.bg ? '' : ' fill-rule="evenodd"'} d="${l.d}"/>`).join('\n');
   const svg = `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">\n${body}\n</svg>\n`;
+  await step(1);
   let nodes = 0; for (const l of layers) nodes += (l.d.match(/[LCQ]/g) || []).length;
   return { svg, palette: pal.map((p, i) => ({ hex: hex(p.rgb), count: counts[i] || 0, thin: p.thin })), codes: codes.map(c => ({ N: c.N, box: c.box })), layers: layers.length, nodes, hasAlpha, textLines, background: bgIndex >= 0 ? hex(pal[bgIndex].rgb) : null };
 }
@@ -2242,7 +2252,7 @@ function typedStacks(text) {
     if (hasL) for (const lf of LATIN_WITH_CJK) if (lat.some(f => f.family === lf)) out.push({ fams: [lf, c.family], weight: c.weight, name: lf + ' + ' + c.name, lat: lf, cjk: c.family, pen }); }
   return out;
 }
-function fitTyped1(ctx, seg, text, lineWd) {
+async function fitTyped1(ctx, seg, text, lineWd, prog) {   // prog(f): share of the font search done
   const { cov, w, h } = ctx, pad = 4, bx0 = Math.max(0, Math.floor(seg.x0) - pad), by0 = Math.max(0, Math.floor(seg.y0) - pad), bx1 = Math.min(w, Math.ceil(seg.x1) + pad), by1 = Math.min(h, Math.ceil(seg.y1) + pad), bw = bx1 - bx0, bh = by1 - by0;
   const stacks = typedStacks(text); if (!stacks.length || bw < 3 || bh < 3) return null;
   const c = ctx2d(bw, bh), hasLS = 'letterSpacing' in c, W = seg.x1 - seg.x0, H = seg.y1 - seg.y0;
@@ -2281,7 +2291,8 @@ function fitTyped1(ctx, seg, text, lineWd) {
     X = Math.min(1.3, Math.max(0.72, X)); if (Math.abs(X - 1) < 0.05) X = 1;
     const p = { S, X, ls, wd: 0, B: seg.y1 - m.actualBoundingBoxDescent / 100 * S, x: seg.x0 + m.actualBoundingBoxLeft / 100 * S * X }; firsts.push({ st, p, sc: score(st, p) }); }
   firsts.sort((p, q) => q.sc - p.sc);
-  for (const f0 of firsts.slice(0, 6)) { const st = f0.st, p = Object.assign({}, f0.p); let cur = f0.sc;
+  const top6 = firsts.slice(0, 6);
+  for (let fi = 0; fi < top6.length; fi++) { if (prog) await prog(fi / top6.length); const f0 = top6[fi], st = f0.st, p = Object.assign({}, f0.p); let cur = f0.sc;
     for (let scale = 1; scale > 0.2; scale /= 2) for (let it = 0; it < 12; it++) { let moved = false;
       for (const [k, stp] of [['S', p.S * 0.02], ['x', 0.5], ['B', 0.5], ['X', 0.015], ['ls', 0.2], ['wd', 0.12]]) { if (k === 'ls' && !hasLS) continue;   // wd: stroke weight, so a font that only comes in Regular and Bold can still match what is printed
         for (const sg of [1, -1]) { for (let guard = 0; guard < 8; guard++) { const q = Object.assign({}, p); q[k] += sg * stp * scale; if (q.X < 0.7 || q.X > 1.35 || q.S < 4 || q.wd < -0.015 * q.S || q.wd > 0.07 * q.S) break; const v = score(st, q); if (v > cur + 0.0015) { p[k] = q[k]; cur = v; moved = true; } else break; } } }
@@ -2314,17 +2325,17 @@ function fitTyped1(ctx, seg, text, lineWd) {
   return { d, score: best.sc, font: st.name, size: p.S, wd: p.wd };
 }
 // ':' or '\uFF1A', '-' or '\u2013': the two look alike in a small picture and people type either; use whichever fits
-function fitTyped(ctx, seg, text, lineWd) {
+async function fitTyped(ctx, seg, text, lineWd, prog) {
   let vars = [text]; const swap = (set) => { if (![...text].some(ch => set.includes(ch))) return; const nv = []; for (const v of vars) for (const r of set) nv.push([...v].map(ch => set.includes(ch) ? r : ch).join('')); vars = [...new Set(nv)]; };
   swap([':', '\uFF1A']); swap(['-', '\u2013', '\u2212']);
   // text readers drop the space in a standard number set after Chinese text ('GB 28380' is read as 'GB28380'); try it both ways
   if ([...text].some(isCjk) && /[A-Za-z][0-9]/.test(text)) vars = vars.concat(vars.map(v => v.replace(/([A-Za-z])([0-9])/, '$1 $2')));
-  let best = null; for (const v of vars) { const r = fitTyped1(ctx, seg, v, lineWd); if (r && (!best || (!r.failed && best.failed) || (!r.failed === !best.failed && r.score > best.score))) { best = r; best.text = v; } }   /* a spelling that can be used beats a better-scoring one that was turned down */
+  let best = null; for (let vi = 0; vi < vars.length; vi++) { const v = vars[vi], r = await fitTyped1(ctx, seg, v, lineWd, prog ? f => prog((vi + f) / vars.length) : null); if (r && (!best || (!r.failed && best.failed) || (!r.failed === !best.failed && r.score > best.score))) { best = r; best.text = v; } }   /* a spelling that can be used beats a better-scoring one that was turned down */
   return best;
 }
 const boxIoU = (a, b) => { const iw = Math.min(a[2], b[2]) - Math.max(a[0], b[0]), ih = Math.min(a[3], b[3]) - Math.max(a[1], b[1]); if (iw <= 0 || ih <= 0) return 0; const i = iw * ih; return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i); };
 
-function hook(ctx) {
+async function hook(ctx) {   // ctx.progress(f), if given, is told the share of lines done and may be awaited
   const { cov, w, h, loops } = ctx; let fl = available(); if (root.TEXTFIT_ONLY) fl = fl.filter(f => root.TEXTFIT_ONLY.indexOf(f.name) >= 0);
   const typedList = api.typed || [], auto = api.auto !== false && fl.length > 0;
   if (api.imageKey !== api._key) { api.cache.clear(); api._key = api.imageKey; }
@@ -2351,12 +2362,12 @@ function hook(ctx) {
   for (const L0 of lines) { const H0 = L0.y1 - L0.y0; if (H0 < 7 || H0 > 70) continue; L0.blobs.sort((a, b) => a.x0 - b.x0); let curS = null, mxX = -1e9;
     for (const b of L0.blobs) { if (!curS || b.x0 - mxX > 1.0 * H0) { curS = { blobs: [], x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1 }; segs.push(curS); mxX = -1e9; }
       curS.blobs.push(b); curS.x0 = Math.min(curS.x0, b.x0); curS.x1 = Math.max(curS.x1, b.x1); curS.y0 = Math.min(curS.y0, b.y0); curS.y1 = Math.max(curS.y1, b.y1); mxX = Math.max(mxX, b.x1); } }
-  for (const L of segs) { try {     // one line that cannot be handled must not take the rest of this colour's lines with it
+  for (let si = 0; si < segs.length; si++) { const L = segs[si]; if (ctx.progress) await ctx.progress(si / segs.length); try {     // one line that cannot be handled must not take the rest of this colour's lines with it
     const H = L.y1 - L.y0; if (H < 7 || H > 70) continue; if (L.blobs.length < 2 && L.x1 - L.x0 < 0.9 * H) continue;
     const rep = { box: [L.x0, L.y0, L.x1, L.y1], color: ctx.color, text: '', mode: 'none', font: '', n: L.blobs.length }; report.push(rep);
     const ty = typedList.find(q => q.color === ctx.color && boxIoU(q.box, rep.box) > 0.5);
     if (ty && ty.off) { rep.mode = 'off'; rep.text = ty.text || ''; continue; }
-    if (ty && ty.text && ty.text.trim()) { rep.text = ty.text; let r = null; try { r = fitTyped(ctx, L, ty.text.trim(), ty.wd || 0); } catch (e) { if (typeof console !== 'undefined') console.warn(e); }
+    if (ty && ty.text && ty.text.trim()) { rep.text = ty.text; let r = null; try { r = await fitTyped(ctx, L, ty.text.trim(), ty.wd || 0, ctx.progress ? f => ctx.progress((si + f) / segs.length) : null); } catch (e) { if (typeof console !== 'undefined') console.warn(e); }
       if (r && !r.failed) { rep.top = r.d; rep.full = true; for (const b of L.blobs) for (const li of b.loops) skip.add(li); rep.mode = 'typed'; rep.font = r.font; rep.wd = +(r.wd || 0).toFixed(2); rep.score = +r.score.toFixed(2); rep.shown = r.text; } else { rep.mode = 'failed'; rep.score = r ? +r.score.toFixed(2) : 0; }
       continue; }
     if (!auto) continue;
@@ -2537,15 +2548,26 @@ function outputs(){ $('smoothO').textContent = (+$('smooth').value).toFixed(1) +
 // progress bar under the toolbar: a fraction 0..1, 'ind' for work whose length is unknown, null to hide.
 // The 'ind' bar is a transform animation, which keeps moving while a conversion keeps the page busy.
 function setProg(v){ const p = $('prog'); if (v == null) { p.className = ''; return; } if (v === 'ind') { p.className = 'on ind'; return; } p.className = 'on'; p.style.setProperty('--p', Math.max(0, Math.min(1, v)).toFixed(3)); }
+// Lets the page draw between conversion steps, at most about every 80 ms so the pauses cost little.
+// A bare task switch is not enough: the browser runs the next task before it paints, so the bar never shows.
+// So wait for the next frame, then resume in a fresh task once it has been painted. A background tab draws no
+// frames; there a MessageChannel turn is used, as a timer would be slowed to once a second.
+const yieldCh = new MessageChannel(), yieldQ = []; yieldCh.port1.onmessage = () => { const r = yieldQ.shift(); if (r) r(); };
+const nextTask = () => new Promise(r => { yieldQ.push(r); yieldCh.port2.postMessage(0); });
+let lastYield = 0;
+function progressTo(f){ setProg(f); const now = performance.now(); if (now - lastYield < 80) return; lastYield = now;
+  if (document.hidden) return nextTask();
+  return new Promise(r => { let done = false; const go = () => { if (!done) { done = true; nextTask().then(r); } };
+    requestAnimationFrame(go); setTimeout(go, 250); }); }   // the timer: in case the tab is hidden while waiting for a frame
 function setStatus(msg, cls){ const s = $('status'); s.textContent = msg || ''; s.className = cls || ''; }
 
 function run(){
   if (cur < 0) return; if (busy) { queued = true; return; }
-  const it = items[cur]; busy = true; const nTyped = (it.typed || []).filter(e => e.text && !e.off).length; setStatus((nTyped ? t('redraw') + ' ' + nTyped + ' ' + t('redrawN') : t('working')) + (it.w * it.h > 3e6 ? ' ' + t('big') : ''), 'busy'); setProg('ind');
-  setTimeout(() => {
+  const it = items[cur]; busy = true; const nTyped = (it.typed || []).filter(e => e.text && !e.off).length; setStatus((nTyped ? t('redraw') + ' ' + nTyped + ' ' + t('redrawN') : t('working')) + (it.w * it.h > 3e6 ? ' ' + t('big') : ''), 'busy'); setProg(0);
+  setTimeout(async () => {
     const t0 = performance.now();
     try {
-      const r = Vectorizer.convert(it.px, it.w, it.h, opts(it)); r.ms = Math.round(performance.now() - t0);
+      const r = await Vectorizer.convert(it.px, it.w, it.h, Object.assign(opts(it), { onProgress: progressTo })); r.ms = Math.round(performance.now() - t0);
       if (!it.basePalette) it.basePalette = r.palette.map(p => ({ hex: p.hex, thin: p.thin }));
       it.result = r; if (it.svgUrl) URL.revokeObjectURL(it.svgUrl);
       it.svgUrl = URL.createObjectURL(new Blob([r.svg], { type: 'image/svg+xml' }));
@@ -2685,7 +2707,8 @@ async function save(it){
 }
 $('dlBtn').onclick = () => { const it = items[cur]; if (it && it.result) save(it); };
 $('copyBtn').onclick = async () => { const it = items[cur]; if (!it || !it.result) return; try { await navigator.clipboard.writeText(it.result.svg); setStatus(t('copied')); } catch (e) { setStatus(t('cantCopy'), 'err'); } };
-$('dlAllBtn').onclick = async () => { for (const it of items) { if (it.sample) continue; if (!it.result) { const r = Vectorizer.convert(it.px, it.w, it.h, opts(it)); it.result = r; it.basePalette = it.basePalette || r.palette.map(p => ({ hex: p.hex, thin: p.thin })); it.svgUrl = URL.createObjectURL(new Blob([r.svg], { type: 'image/svg+xml' })); } await save(it); await new Promise(r => setTimeout(r, 350)); } renderFiles(); };
+$('dlAllBtn').onclick = async () => { for (const it of items) { if (it.sample) continue; if (!it.result) { while (busy) await new Promise(r => setTimeout(r, 100));   // one conversion at a time: they share the text settings
+      busy = true; let r; try { r = await Vectorizer.convert(it.px, it.w, it.h, Object.assign(opts(it), { onProgress: progressTo })); } finally { busy = false; setProg(null); if (queued) { queued = false; run(); } } it.result = r; it.basePalette = it.basePalette || r.palette.map(p => ({ hex: p.hex, thin: p.thin })); it.svgUrl = URL.createObjectURL(new Blob([r.svg], { type: 'image/svg+xml' })); } await save(it); await new Promise(r => setTimeout(r, 350)); } renderFiles(); };
 if (window.claude && window.claude.use) window.claude.use('downloads').then(d => { downloads = d; }).catch(() => {});
 
 // ---------- sample so the tool opens in a working state

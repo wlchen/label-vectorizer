@@ -701,11 +701,15 @@ function keepThin(cov, w, h, tmp) {
 // ---------------------------------------------------------------- main
 const DEFAULTS = { joinRound: 0, ironK: 0.6, cK1: 0, cK2: 0, cR: 0, smallLineTol: 0.16, smallMinLine: 2.4, smallSnap: 5, deblur: 0, smallScale: 1, smallMax: 44, smallSmooth: 1.0, smallTol: 1.6, sharpen: 1, autoSmooth: true, smooth: 0, detail: 0.5, cornerAngle: 55, straighten: true, codes: true, maxColors: 10, minFrac: 0.0006, mergeDist: 26, minSpeck: 2.5, background: 'auto' };
 
-function convert(px, w, h, opts) {
+// Returns a promise. opts.onProgress(f), if given, is called with the share done (0..1) and may return a promise:
+// awaiting it lets the page draw a progress bar between steps.
+async function convert(px, w, h, opts) {
   const o = Object.assign({}, DEFAULTS, opts || {});
+  const prog = typeof o.onProgress === 'function' ? o.onProgress : null, step = async f => { if (prog) await prog(f); };
   const n = w * h; let hasAlpha = false; for (let i = 3; i < 4 * n; i += 4) if (px[i] < 250) { hasAlpha = true; break; }
   const pal = o.palette || detectPalette(px, w, h, { hasAlpha, maxColors: o.maxColors, minFrac: o.minFrac, mergeDist: o.mergeDist });
   const K = pal.length, M = classify(px, w, h, pal, o), { ia, ib, tb, al } = M;
+  await step(0.06);
   const fitOpts = { tol: 0.75 - 0.55 * o.detail, cornerAngle: o.cornerAngle, straighten: o.straighten, lineTol: 0.25, minLine: 5, snapAngle: 2.5, snapLen: 5, minArea: o.minSpeck, smooth: o.smooth, autoSmooth: o.autoSmooth, dbg: o.dbg , cK1: o.cK1, cK2: o.cK2, cR: o.cR , weak: o.weak, bendLines: o.bendLines , joinAngle: o.joinAngle , ironK: o.ironK , joinRound: o.joinRound };
   // --- 2D codes
   const codes = [];
@@ -723,6 +727,7 @@ function convert(px, w, h, opts) {
       codes.push({ d: codePath(c), color: kd, N: c.N, box: [c.x0, c.y0, c.x1, c.y1] });
     }
   }
+  await step(0.1);
   // --- layer order: biggest first
   const lab = new Uint8Array(n), counts = new Float64Array(K);
   for (let i = 0; i < n; i++) { lab[i] = tb[i] > 0.5 ? ib[i] : ia[i]; if (al[i] >= 0.5) counts[lab[i]]++; }
@@ -738,9 +743,12 @@ function convert(px, w, h, opts) {
   }
   const cov = new Float32Array(n), zone = new Uint8Array(n), z2 = new Uint8Array(n), z2f = new Float32Array(n), textLines = [], knock = [], topText = [];
   const covSeen = o.textHook ? new Float32Array(n) : null;
+  // progress: 0.1 .. 0.98 is shared equally by the colours; within one, text matching takes the first 70%, outline fitting the rest
+  const nCol = Math.max(1, order.filter(k => k !== bgIndex).length); let ci = 0;
   for (let r = 0; r < order.length; r++) {
     const k = order[r];
     if (k === bgIndex) { if (o.background !== 'none') layers.push({ color: hex(pal[k].rgb), index: k, d: `M0 0H${w}V${h}H0Z`, bg: true }); continue; }
+    const c0 = 0.1 + 0.88 * ci / nCol, cw = 0.88 / nCol; ci++; await step(c0);
     // zone: within 2px of this colour's pixels (so it can run underneath later layers there)
     for (let i = 0; i < n; i++) zone[i] = lab[i] === k ? 1 : 0;
     for (let pass = 0; pass < 2; pass++) { z2.set(zone); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x; if (z2[i]) continue;
@@ -785,7 +793,7 @@ function convert(px, w, h, opts) {
         else for (let j = 0; j < info.length; j++) { const p = info[j]; if (p.sigma > 0 && q.x0 >= p.x0 - 1 && q.x1 <= p.x1 + 1 && q.y0 >= p.y0 - 1 && q.y1 <= p.y1 + 1) { sm[i] = Math.min(p.sigma, 0.25 * q.thick); break; } } });
     }
     let skip = null;
-    if (o.textHook) { try { const rep = o.textHook({ cov: covText, w, h, loops, color: hex(pal[k].rgb) }); if (rep) { skip = rep.skip; d += rep.d; if (rep.lines) for (const l of rep.lines) { const top = l.top; delete l.top; textLines.push(l); if (top) knock.push({ box: l.box, r, d: top, color: hex(pal[k].rgb), index: k, layer: null, on: false }); } } } catch (e) { if (typeof console !== 'undefined') console.warn('text matching failed', e); } }
+    if (o.textHook) { try { const rep = await o.textHook({ cov: covText, w, h, loops, color: hex(pal[k].rgb), progress: prog ? f => prog(c0 + cw * 0.7 * f) : null }); if (rep) { skip = rep.skip; d += rep.d; if (rep.lines) for (const l of rep.lines) { const top = l.top; delete l.top; textLines.push(l); if (top) knock.push({ box: l.box, r, d: top, color: hex(pal[k].rgb), index: k, layer: null, on: false }); } } } catch (e) { if (typeof console !== 'undefined') console.warn('text matching failed', e); } }
     // Small shapes (text-sized) are fitted on a magnified copy of their outline, so the rules for straight strokes,
     // corners and blur work at the scale of a 3 px stroke instead of treating it as noise.
     const K = o.smallScale, fitSmall = (loop, st) => fitContour(loop.map(p => [p[0] * K, p[1] * K]), Object.assign({}, fitOpts, { stair: st * K, xf: [1 / K, 1 / K, 0, 0], blur: (fitOpts.blur || 0) * K, cov: null, small: K * Math.max(3.4, 5.5 * (fitOpts.blur || 0)), minArea: fitOpts.minArea * K * K, smooth: Math.max((fitOpts.smooth || 0) * K, o.smallSmooth), tol: fitOpts.tol * o.smallTol, lineTol: o.smallLineTol * K, minLine: o.smallMinLine * K, snapLen: o.smallMinLine * K, snapAngle: o.smallSnap }));
@@ -796,12 +804,13 @@ function convert(px, w, h, opts) {
       let on = 0, all = 0; const at = (x, y) => { all++; if (covSeen[y * w + x] >= 0.5) on++; };
       for (let x = X0; x <= X1; x++) { at(x, Y0); if (Y1 > Y0) at(x, Y1); } for (let y = Y0 + 1; y < Y1; y++) { at(X0, y); if (X1 > X0) at(X1, y); }
       if (all && on >= 0.6 * all) { q.on = true; return true; } return false; }) : [];
-    loops.forEach((loop, i) => { if (skip && skip.has(i)) return; fitOpts.stair = sm[i];
+    for (let i = 0; i < loops.length; i++) { const loop = loops[i]; if ((i & 31) === 0) await step(c0 + cw * (0.7 + 0.3 * i / loops.length));
+      if (skip && skip.has(i)) continue; fitOpts.stair = sm[i];
       let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (const p of loop) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
       // Light text on a darker colour shows through holes in that colour, which is painted later. Once such a line has been
       // redrawn from a font, those holes (and what sits inside them) go, and the redrawn line is painted on top instead.
-      for (const q of kn) if (x0 >= q.box[0] - 2 && x1 <= q.box[2] + 2 && y0 >= q.box[1] - 2 && y1 <= q.box[3] + 2) return;
-      d += (K > 1 && Math.max(x1 - x0, y1 - y0) <= o.smallMax) ? fitSmall(loop, sm[i]) : fitContour(loop, fitOpts); });
+      if (kn.some(q => x0 >= q.box[0] - 2 && x1 <= q.box[2] + 2 && y0 >= q.box[1] - 2 && y1 <= q.box[3] + 2)) continue;
+      d += (K > 1 && Math.max(x1 - x0, y1 - y0) <= o.smallMax) ? fitSmall(loop, sm[i]) : fitContour(loop, fitOpts); }
     const own = knock.filter(q => q.r === r);
     if (d || own.length) { const L = { color: hex(pal[k].rgb), index: k, d }; layers.push(L); for (const q of own) q.layer = L; }
   }
@@ -812,6 +821,7 @@ function convert(px, w, h, opts) {
   for (const c of codes) layers.push({ color: hex(pal[c.color].rgb), index: c.color, d: c.d, code: true });
   const body = layers.map(l => `<path fill="${l.color}"${l.bg ? '' : ' fill-rule="evenodd"'} d="${l.d}"/>`).join('\n');
   const svg = `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">\n${body}\n</svg>\n`;
+  await step(1);
   let nodes = 0; for (const l of layers) nodes += (l.d.match(/[LCQ]/g) || []).length;
   return { svg, palette: pal.map((p, i) => ({ hex: hex(p.rgb), count: counts[i] || 0, thin: p.thin })), codes: codes.map(c => ({ N: c.N, box: c.box })), layers: layers.length, nodes, hasAlpha, textLines, background: bgIndex >= 0 ? hex(pal[bgIndex].rgb) : null };
 }
