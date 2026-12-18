@@ -128,11 +128,19 @@ function fitTyped1(ctx, seg, text, lineWd) {
   const vals = []; for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) { const v = cov[(by0 + y) * w + bx0 + x]; if (v > 0.3) vals.push(v); }
   vals.sort((p, q) => p - q); const gain = vals.length ? 1 / Math.max(0.5, vals[(vals.length * 0.9) | 0]) : 1;
   let inkS = 0; for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) inkS += Math.min(1, cov[(by0 + y) * w + bx0 + x]);
-  { // Hairline text reads heavier in a soft picture than the same ink does as a crisp outline (its strokes are about as wide as
-    // the blur). Aim a little above the measured ink for such lines; ordinary and bold text is left alone.
-    let tv = 0; for (let y = 1; y < bh - 1; y++) for (let x = 1; x < bw - 1; x++) { const i = (by0 + y) * w + bx0 + x; tv += Math.hypot(cov[i + 1] - cov[i - 1], cov[i + w] - cov[i - w]) / 2; }
-    const thick = tv > 0 ? 2 * inkS / tv : 9; inkS *= 1 + 0.1 * Math.max(0, Math.min(1, (3.2 - thick) / 0.5));
-    if (root.TEXTFIT_DEBUG) console.log('  stroke width about', thick.toFixed(2), 'px for', JSON.stringify(text)); }
+  { // How heavy the text reads is set by where its soft edges are seen, and dark strokes on a light ground are seen out to about
+    // 40 % of their own darkness, not 50 %. So the target is the area inside that 40 % contour (measured at 3x sub-pixel
+    // steps against each stroke's local peak), instead of the raw ink sum: equal for crisp artwork, a little more for soft
+    // or fine text. The fitted font is then thickened or thinned until its own area matches.
+    const pk = new Float32Array(bw * bh), tmpP = new Float32Array(bw * bh), R = 2, at = (y, x) => Math.min(1, cov[(by0 + y) * w + bx0 + x]);
+    for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) { let m = 0; for (let k = Math.max(0, x - R); k <= Math.min(bw - 1, x + R); k++) { const v = at(y, k); if (v > m) m = v; } tmpP[y * bw + x] = m; }
+    for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) { let m = 0; for (let k = Math.max(0, y - R); k <= Math.min(bh - 1, y + R); k++) { const v = tmpP[k * bw + x]; if (v > m) m = v; } pk[y * bw + x] = m; }
+    const U = 3; let cnt = 0;
+    for (let y = 0; y < bh - 1; y++) for (let x = 0; x < bw - 1; x++) { const c00 = at(y, x), c01 = at(y, x + 1), c10 = at(y + 1, x), c11 = at(y + 1, x + 1), p00 = pk[y * bw + x], p01 = pk[y * bw + x + 1], p10 = pk[(y + 1) * bw + x], p11 = pk[(y + 1) * bw + x + 1];
+      if (Math.max(p00, p01, p10, p11) < 0.3) continue;
+      for (let j = 0; j < U; j++) for (let i = 0; i < U; i++) { const fx = (i + 0.5) / U, fy = (j + 0.5) / U, c = (c00 * (1 - fx) + c01 * fx) * (1 - fy) + (c10 * (1 - fx) + c11 * fx) * fy, p = (p00 * (1 - fx) + p01 * fx) * (1 - fy) + (p10 * (1 - fx) + p11 * fx) * fy; if (p >= 0.3 && c >= 0.4 * p) cnt++; } }
+    const mass = inkS, seen = mass + 0.5 * (cnt / (U * U) - mass); /* half-way between the 50 % and 40 % contours: the full 40 % area read too heavy on fine grey labels */ if (mass > 0) inkS = Math.max(0.95 * mass, Math.min(1.3 * mass, seen));
+    if (root.TEXTFIT_DEBUG) console.log('  stroke area: ink', mass.toFixed(0), 'seen', seen.toFixed(0), '(x' + (seen / Math.max(1, mass)).toFixed(2) + ') for', JSON.stringify(text)); }
   const score = (st, p) => { c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, bw, bh); c.setTransform(p.X, 0, 0, 1, p.x - bx0, p.B - by0); c.font = stackStr(st, p.S); if (hasLS) c.letterSpacing = (p.ls / p.X).toFixed(3) + 'px';
     c.fillStyle = '#000'; c.textBaseline = 'alphabetic'; c.fillText(text, 0, 0); weigh(c, p.wd || 0, () => c.strokeText(text, 0, 0)); c.setTransform(1, 0, 0, 1, 0, 0); if (hasLS) c.letterSpacing = '0px';
     const d = c.getImageData(0, 0, bw, bh).data; let mn = 0, mx = 0;
