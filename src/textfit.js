@@ -207,7 +207,7 @@ function hook(ctx) {
   for (const i of order) { const b = bb[i]; let host = null;
     for (const q of blobs) if (b.x0 >= q.x0 - 0.5 && b.x1 <= q.x1 + 0.5 && b.y0 >= q.y0 - 0.5 && b.y1 <= q.y1 + 0.5) { host = q; break; }
     if (host) host.loops.push(i); else blobs.push({ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1, loops: [i] }); }
-  const small = blobs.filter(b => { const bw = b.x1 - b.x0, bh = b.y1 - b.y0; return bh <= 64 && bw <= 90 && Math.max(bw, bh) >= 2.5; });
+  const small = blobs.filter(b => { const bw = b.x1 - b.x0, bh = b.y1 - b.y0; /* soft bold text can run several characters together into one outline: a wide shape with holes, about one line high, still counts as text */ return bh <= 64 && (bw <= 90 || (bh >= 7 && bw <= 8 * bh && b.loops.length >= 3)) && Math.max(bw, bh) >= 2.5; });
   small.sort((a, b) => a.y0 - b.y0);
   const lines = [];
   for (const b of small) { const bh = b.y1 - b.y0; let L = null;
