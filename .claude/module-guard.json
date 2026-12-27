@@ -1,0 +1,34 @@
+{
+  "active_modules": "auto",
+  "modules": {
+    "core": [
+      "src/core.js"
+    ],
+    "textfit": [
+      "src/textfit.js"
+    ],
+    "ocr": [
+      "src/ocr.js"
+    ],
+    "ui": [
+      "src/template.html"
+    ]
+  },
+  "interfaces": [
+    "src/vendor/*",
+    "dist/ocr/*",
+    "build.py"
+  ],
+  "always_allowed": [
+    "dist/Label Vectorizer.html",
+    "docs/*",
+    "samples/*",
+    "tests/*",
+    "README.md",
+    "NOTICE",
+    "CLAUDE.md",
+    ".gitignore",
+    "PROGRESS.md"
+  ],
+  "approved_files": []
+}
