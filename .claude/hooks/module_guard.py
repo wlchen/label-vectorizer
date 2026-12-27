@@ -13,6 +13,7 @@ Works with Git and SVN working copies. Python 3.8+, no dependencies.
 import fnmatch
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -102,25 +103,76 @@ def run(cwd, *cmd):
     ).stdout.decode("utf-8", "surrogateescape")
 
 
-def changed_files(root, base=None):
-    if os.path.isdir(os.path.join(root, ".svn")):
-        import xml.etree.ElementTree as ET
+def in_svn(path):
+    """SVN keeps .svn only at the top of a checkout, which may be above the project root."""
+    while not os.path.isdir(os.path.join(path, ".svn")):
+        if os.path.exists(os.path.join(path, ".git")) or os.path.dirname(path) == path:
+            return False
+        path = os.path.dirname(path)
+    return True
 
-        out = []
-        for entry in ET.fromstring(run(root, "svn", "status", "--xml")).iter("entry"):
-            st = entry.find("wc-status")
-            if st.get("item") in ("normal", "external", "ignored", "none") and st.get(
-                "props"
-            ) in ("none", "normal", None):
-                continue
-            path = entry.get("path").replace("\\", "/")
-            full = os.path.join(root, path)
-            if st.get("item") == "unversioned" and os.path.isdir(full):
-                for folder, _, names in os.walk(full):
-                    out += [relative(os.path.join(folder, n)) for n in names]
+
+def find_svn():
+    found = shutil.which("svn")
+    for folder in ("TortoiseSVN", "SlikSvn", "CollabNet\\Subversion Client"):
+        exe = os.path.join(os.environ.get("ProgramFiles", ""), folder, "bin", "svn.exe")
+        found = found or (exe if os.path.isfile(exe) else None)
+    if not found:
+        raise RuntimeError("svn.exe not found: install TortoiseSVN's command line client tools")
+    return found
+
+
+def prefixes(cfg):
+    """The fixed start of each module and interface pattern."""
+    pats = [p for v in cfg["modules"].values() for p in v] + cfg.get("interfaces", [])
+    return [p.split("*")[0].split("?")[0].split("[")[0] for p in pats]
+
+
+def svn_changed(root, cfg, quick):
+    """Changed versioned files, plus unversioned files that belong to a module or interface.
+
+    Other unversioned files (build output, logs) are left out. quick looks only at the folders
+    that the patterns name, so an edit does not wait for a scan of the whole checkout.
+    """
+    import xml.etree.ElementTree as ET
+
+    starts = prefixes(cfg)
+    targets = []
+    if quick and all(starts):
+        targets = sorted({s.split("/")[0] for s in starts})
+        targets = [t for t in targets if os.path.exists(os.path.join(root, t))]
+    known = [p for v in cfg["modules"].values() for p in v] + cfg.get("interfaces", [])
+    out = []
+    xml = run(root, find_svn(), "status", "--xml", "--non-interactive", *targets)
+    for entry in ET.fromstring(xml).iter("entry"):
+        st = entry.find("wc-status")
+        item = st.get("item")
+        path = entry.get("path").replace("\\", "/")
+        full = os.path.join(root, path)
+        if item == "unversioned":
+            if os.path.isdir(full):
+                low = path.lower() + "/"
+                if not any(low.startswith(s.lower()) or s.lower().startswith(low) for s in starts):
+                    continue
+                found = [
+                    os.path.relpath(os.path.join(d, n), root).replace(os.sep, "/")
+                    for d, _, names in os.walk(full)
+                    for n in names
+                ]
             else:
+                found = [path]
+            out += [f for f in found if matches(f, known)]
+        elif item in ("normal", "none", "external", "ignored"):
+            if st.get("props") not in ("none", "normal", None) and not os.path.isdir(full):
                 out.append(path)
-        return out
+        elif not os.path.isdir(full):
+            out.append(path)
+    return out
+
+
+def changed_files(root, cfg, base=None, quick=False):
+    if in_svn(root):
+        return svn_changed(root, cfg, quick)
     files = set()
     if base:
         files.update(run(root, "git", "diff", "--name-only", "--no-renames", "-z", base + "...HEAD").split("\0"))
@@ -130,7 +182,7 @@ def changed_files(root, base=None):
 
 
 def violations(cfg, root=ROOT, base=None):
-    files = changed_files(root, base)
+    files = changed_files(root, cfg, base)
     touched = {owner(f, cfg) for f in files} - {None}
     found = [(f, verdict(f, cfg, touched)) for f in files]
     return [(f, why) for f, why in found if why]
@@ -143,10 +195,19 @@ NEXT_STEP = (
 )
 
 
+def use_utf8():
+    """Claude Code speaks UTF-8; Windows pipes default to the ANSI code page, which cannot hold every name."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream.isatty():
+            stream.reconfigure(errors="backslashreplace")
+        else:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "check"
     if mode == "pre-edit":
-        data = json.load(sys.stdin)
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
         ti = data.get("tool_input", {})
         path = ti.get("file_path") or ti.get("notebook_path")
         if not path:
@@ -154,7 +215,7 @@ def main():
         cfg = load()
         touched = set()
         if cfg["active_modules"] == "auto":
-            touched = {owner(f, cfg) for f in changed_files(work_root(path))} - {None}
+            touched = {owner(f, cfg) for f in changed_files(work_root(path), cfg, quick=True)} - {None}
         why = verdict(relative(path), cfg, touched)
         if why:
             print("BLOCKED %s: %s. %s" % (relative(path), why, NEXT_STEP), file=sys.stderr)
@@ -162,7 +223,7 @@ def main():
         return 0
 
     if mode == "stop":
-        data = json.load(sys.stdin)
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
         bad = violations(load(), work_root(data.get("cwd") or ROOT))
         if bad and not data.get("stop_hook_active"):
             print("Out-of-scope changes found:", file=sys.stderr)
@@ -182,6 +243,7 @@ def main():
 
 
 if __name__ == "__main__":
+    use_utf8()
     try:
         sys.exit(main())
     except SystemExit:
