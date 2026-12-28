@@ -36,4 +36,8 @@ Stay inside one module per piece of work. Changing a second module, or any publi
 - Do not change behavior that callers rely on, even when the signature stays the same: return values, errors, units, order.
 - `.claude/module-guard.json` holds the module map, and hooks enforce it. If blocked, continue with other in-scope work. Do
   not work around the block, and do not edit `.claude/`.
+- Use the `change-evidence` skill for every code change and `long-run-delivery` for a long unattended run. They and
+  `interface-change-review` are kept in the `coding-agent-skills` repo: do not edit the copies in `.claude/skills/`.
+- A person approves a request by setting its status and adding its files to `approved_files` in
+  `.claude/module-guard.json`, and removes them again once the change is merged.
 - In the final report, list the changed files by module, and state "Interface changes: none" or name the approved request.

@@ -1,5 +1,5 @@
 ---
-name: interface-change-review
+name: "interface-change-review"
 description: "Use before adding, changing or removing any public interface or touching files in more than one module: public headers, DLL exports, shared structs, APIs, file formats or config schemas."
 ---
 
@@ -42,11 +42,11 @@ For C and C++ libraries, also check binary compatibility: exported names, callin
 
 ## 5. Get an opposing review
 
-Give a fresh subagent only the old interface, the proposed interface, the stated need and the caller list. Do not include your own reasoning. Ask it to argue against the change, find callers that would break, and suggest a smaller alternative. Answer each point, or revise the proposal.
+Give an independent reviewer (a fresh subagent, a second agent session, or a person) only the old interface, the proposed interface, the stated need and the caller list. Do not include your own reasoning. Ask it to argue against the change, find callers that would break, and suggest a smaller alternative. Answer each point, or revise the proposal.
 
 ## 6. Write the change request
 
-Save it in `docs/change-requests/`, using `TEMPLATE.md` there if it exists. Include:
+Save it in `docs/change-requests/`, using `TEMPLATE.md` there if it exists. Add a heading for any item below that the template lacks. Include:
 - The need
 - Interface before and after, as code
 - Affected callers and modules
@@ -54,10 +54,16 @@ Save it in `docs/change-requests/`, using `TEMPLATE.md` there if it exists. Incl
 - Options rejected, and why
 - The strongest objection from the review, and the answer
 - Migration steps and the tests that prove callers still work
+- The exact files that need approval, one per line
 - Status: proposed
 
 ## 7. Stop and wait for a person
 
 Do not edit the interface, its contract tests or the approval settings until a person approves this specific change. Never mark a request as approved yourself. Continue with other in-scope work that does not depend on the decision. If nothing is left, stop and report.
+
+Tell the person how to approve:
+1. Set the request's status to approved, with their name and the date.
+2. If the repo has a guard or approval file that blocks these edits, add the listed files to it, as the repo's instructions describe. Only a person edits that file.
+3. After the change is merged, remove those entries, so that the approval ends with the change. Remind them of this in the final report.
 
 After approval, make only the approved change. If the implementation needs something different, return to step 4.
