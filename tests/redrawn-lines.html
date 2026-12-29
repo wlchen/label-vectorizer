@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Redrawn line tests</title>
+<!-- Open in Chrome or Edge. Checks where core.js paints a line redrawn from a font, by looking at pixels of the finished SVG.
+     A stand-in text hook replaces the "glyphs" (plain blocks) with blocks 2 px wider on each side, so the result does not
+     depend on installed fonts. -->
+<h1 id="sum">running…</h1>
+<pre id="log"></pre>
+<script src="../src/core.js"></script>
+<script>
+const W = 300, H = 200, BLACK = '#111111', YELLOW = '#ffe080', NAVY = '#202060', RED = '#d02020';
+const X = [60, 76, 92, 108, 124], GW = 10, GY = 40, GH = 16;      // five blocks, 6 px apart, standing for a line of text
+const blocks = (g, c) => { g.fillStyle = c; for (const x of X) g.fillRect(x, GY, GW, GH); };
+
+function source(draw) { const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d', { willReadFrequently: true });
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, H); draw(g); return g.getImageData(0, 0, W, H).data; }
+
+// redraws the blocks when it is given the colour `color`; leaves every other shape to be traced
+function hookFor(color, seen) { return ctx => { if (ctx.color !== color) return { skip: new Set(), d: '', lines: [] };
+  const skip = new Set(), box = [1e9, 1e9, -1e9, -1e9];      // the box spans the outlines, as in textfit.js: on a later colour they run about 2 px under it
+  ctx.loops.forEach((l, i) => { const xs = l.map(p => p[0]), ys = l.map(p => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    if (x0 > X[0] - 4 && x1 < X[4] + GW + 4 && y0 > GY - 4 && y1 < GY + GH + 4) { skip.add(i); box[0] = Math.min(box[0], x0); box[1] = Math.min(box[1], y0); box[2] = Math.max(box[2], x1); box[3] = Math.max(box[3], y1); } });
+  seen.replaced = skip.size;
+  const top = X.map(x => `M${x - 2} ${GY}H${x + GW + 2}V${GY + GH}H${x - 2}Z`).join('');
+  return { skip, d: '', lines: [{ box, color, text: 'x', mode: 'typed', font: 'test', n: 5, full: true, top }] }; }; }
+
+async function render(svg) { const img = new Image(); img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); await img.decode();
+  const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0);
+  return (x, y) => '#' + [...g.getImageData(x, y, 1, 1).data].slice(0, 3).map(v => v.toString(16).padStart(2, '0')).join(''); }
+
+async function run(color, draw, least = 5) { const seen = {}, r = await Vectorizer.convert(source(draw), W, H, { codes: false, textHook: hookFor(color, seen) });
+  if (!(seen.replaced >= least)) throw new Error('set-up: expected at least ' + least + ' outlines to be replaced, got ' + seen.replaced);
+  return render(r.svg); }
+
+const band = (px, py) => g => { g.fillStyle = YELLOW; g.fillRect(10, 110, 280, 80);     // yellow covers more than navy, so navy is painted later
+  g.fillStyle = NAVY; g.fillRect(X[0] - px, GY - py, X[4] + GW - X[0] + 2 * px, GH + 2 * py); blocks(g, YELLOW); };
+const EDGE = [X[1] - 1, GY + 8];      // inside the redrawn block, outside the original one
+
+const tests = {
+  'light line on a wide dark band is not clipped': async () => { const at = await run(YELLOW, band(12, 10)); return [[at(...EDGE), YELLOW], [at(X[1] - 3, GY + 8), NAVY]]; },
+  'light line on a band with 2 px above and below is not clipped': async () => { const at = await run(YELLOW, band(12, 2)); return [[at(...EDGE), YELLOW], [at(X[1] - 3, GY + 8), NAVY]]; },
+  'a band only 2 to 5 px larger than the line on every side is kept': async () => { const out = []; for (const p of [2, 3, 4, 5]) { const at = await run(YELLOW, band(p, p)); out.push([at(...EDGE), YELLOW], [at(X[1] - 3, GY + 8), NAVY], [at(X[2], GY - 1), NAVY]); } return out; },
+  'a line that is one joined shape leaves no hole behind': async () => {      // its hole is as large as the ink itself, and must still go
+    const at = await run(YELLOW, g => { band(12, 8)(g); g.fillStyle = YELLOW; g.fillRect(X[0], GY, X[4] + GW - X[0], GH); }, 1); return [[at(X[1] - 3, GY + 8), NAVY], [at(X[1] + 4, GY + 8), YELLOW]]; },
+  'redrawn line stays solid where it overlaps a traced shape of its colour': async () => {
+    const at = await run(BLACK, g => { blocks(g, BLACK); g.fillStyle = BLACK; g.fillRect(X[4] + GW + 1, 20, 100, 60); });      // the last block, widened, runs 1 px into the panel
+    return [[at(X[4] + GW + 1, GY + 8), BLACK], [at(X[4] + GW + 50, GY + 8), BLACK]]; },
+  'later colour stays above, and inside, a line it does not surround': async () => {
+    const at = await run(BLACK, g => { blocks(g, BLACK); g.fillStyle = BLACK; g.fillRect(10, 110, 280, 80); g.fillStyle = RED; g.fillRect(X[2] + 11, GY + 2, 4, 12); g.fillRect(200, 20, 60, 60); });      // small red mark between two blocks; the big one makes red common enough to be detected
+    return [[at(X[2] + 11, GY + 8), RED], [at(X[2] + 13, GY + 8), RED]]; },
+  'an underline in a later colour does not count as surrounding': async () => {
+    const at = await run(BLACK, g => { blocks(g, BLACK); g.fillStyle = BLACK; g.fillRect(10, 110, 280, 80); g.fillStyle = RED; g.fillRect(X[0], GY + GH + 1, X[4] + GW - X[0], 3); });
+    return [[at(X[2], GY + GH + 2), RED]]; },
+};
+(async () => { let bad = 0; const out = [];
+  for (const [name, f] of Object.entries(tests)) { let msg; try { const pairs = await f(), miss = pairs.filter(([a, b]) => a !== b); msg = miss.length ? 'FAIL  ' + name + '  ' + miss.map(([a, b]) => `got ${a}, want ${b}`).join('; ') : 'pass  ' + name; } catch (e) { msg = 'FAIL  ' + name + '  ' + e.message; }
+    if (msg.startsWith('FAIL')) bad++; out.push(msg); }
+  document.getElementById('log').textContent = out.join('\n'); document.getElementById('sum').textContent = bad ? bad + ' failed' : 'all ' + out.length + ' passed'; })();
+</script>
