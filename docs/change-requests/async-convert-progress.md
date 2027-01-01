@@ -1,7 +1,7 @@
 # Change request: asynchronous convert with progress
 
-- Status: proposed (a person changes this to approved or rejected)
-- Reviewer:
+- Status: approved (decided by the reviewer in chat on 2027-01-01; recorded by Claude at their request)
+- Reviewer: wlchen
 - Pull request: wlchen/label-vectorizer#1. The code was written on 2026-12-18, before these rules reached `main`, so this request
   comes after the implementation. It should be decided before the merge.
 
